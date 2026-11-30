@@ -3,10 +3,8 @@ using Nop.Core;
 using Nop.Services.Configuration;
 using Nop.Services.Logging;
 using Square;
-using Square.Authentication;
 using Square.Exceptions;
 using Square.Models;
-using SquareSdk = Square;
 
 namespace Nop.Plugin.Payments.Square.Services;
 
@@ -17,6 +15,7 @@ public class SquarePaymentManager
 {
     #region Fields
 
+    private readonly ISquareClientFactory _squareClientFactory;
     private readonly ILogger _logger;
     private readonly ISettingService _settingService;
     private readonly IWorkContext _workContext;
@@ -26,11 +25,13 @@ public class SquarePaymentManager
 
     #region Ctor
 
-    public SquarePaymentManager(ILogger logger,
+    public SquarePaymentManager(ISquareClientFactory squareClientFactory,
+        ILogger logger,
         ISettingService settingService,
         IWorkContext workContext,
         SquareAuthorizationHttpClient squareAuthorizationHttpClient)
     {
+        _squareClientFactory = squareClientFactory;
         _logger = logger;
         _settingService = settingService;
         _workContext = workContext;
@@ -46,32 +47,14 @@ public class SquarePaymentManager
     /// </summary>
     /// <param name="storeId">Store identifier for which configuration should be loaded</param>
     /// <returns>The asynchronous task whose result contains the Square Client</returns>
-    private async Task<ISquareClient> CreateSquareClientAsync(int storeId)
+    private Task<ISquareClient> CreateSquareClientAsync(int storeId)
     {
-        var settings = await _settingService.LoadSettingAsync<SquarePaymentSettings>(storeId);
-
-        //validate access token
-        if (settings.UseSandbox && string.IsNullOrEmpty(settings.AccessToken))
-            throw new NopException("Sandbox access token should not be empty");
-
-        var client = new SquareClient.Builder()
-            .BearerAuthCredentials(new BearerAuthModel.Builder(settings.AccessToken).Build())
-            .AddAdditionalHeader("user-agent", SquarePaymentDefaults.UserAgent);
-
-        client.Environment(settings.UseSandbox ? SquareSdk.Environment.Sandbox : SquareSdk.Environment.Production);
-
-        return client.Build();
+        return _squareClientFactory.CreateAsync(storeId);
     }
 
     private void ThrowErrorsIfExists(IList<Error> errors)
     {
-        //check whether there are errors in the service response
-        if (!(errors?.Any() ?? false))
-            return;
-
-        var errorsMessage = string.Join(";", errors.Select(error => error.Detail));
-
-        throw new NopException($"There are errors in the service response. {errorsMessage}");
+        SquareResponse.ThrowIfErrors(errors);
     }
 
     private async Task<string> CatchExceptionAsync(Exception exception)
@@ -88,9 +71,25 @@ public class SquarePaymentManager
 
         //try to get error details
         if (apiException.Errors?.Any() ?? false)
-            errorMessage = string.Join(";", apiException.Errors.Select(error => error.Detail));
+            errorMessage = string.Join(";", apiException.Errors.Select(DescribeError));
 
         return errorMessage;
+    }
+
+    /// <summary>
+    /// Describes a Square error for the customer: card declines get a plain message, anything else keeps Square's detail
+    /// </summary>
+    private static string DescribeError(Error error)
+    {
+        return error.Code switch
+        {
+            "CARD_DECLINED" or "GENERIC_DECLINE" => "The card was declined. Please use a different card.",
+            "INSUFFICIENT_FUNDS" => "The card has insufficient funds.",
+            "CVV_FAILURE" => "The card security code (CVV) is incorrect.",
+            "ADDRESS_VERIFICATION_FAILURE" => "The postal code does not match the card.",
+            "INVALID_EXPIRATION" or "CARD_EXPIRED" => "The card has expired or its expiration date is invalid.",
+            _ => error.Detail
+        };
     }
 
     #endregion
