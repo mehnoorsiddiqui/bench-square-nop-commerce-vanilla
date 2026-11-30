@@ -77,28 +77,6 @@ public class SquarePaymentManager
     }
 
     /// <summary>
-    /// Logs a failed payment-workflow call, then tells apart the two ways it can fail. When Square answered and
-    /// refused the request (a decline, an invalid value: a 4xx, or errors in the body), the error message is
-    /// returned, as before. When the call itself failed (no connection, a timeout, a server error, a body that
-    /// could not be read), a <see cref="SquareServiceException"/> carrying the original exception is thrown, so
-    /// the caller can see the failure was Square's rather than the request's.
-    /// </summary>
-    /// <param name="exception">The exception the call threw</param>
-    /// <returns>The asynchronous task whose result contains the error message of a refused request</returns>
-    private async Task<string> RefusalOrThrowAsync(Exception exception)
-    {
-        var errorMessage = await CatchExceptionAsync(exception);
-
-        //Square 36 throws ApiException for every non-2xx answer; a body it cannot read surfaces as a JSON exception
-        var refusedBySquare = exception is NopException
-            || exception is ApiException { ResponseCode: >= 400 and < 500 };
-        if (!refusedBySquare)
-            throw new SquareServiceException(errorMessage, exception);
-
-        return errorMessage;
-    }
-
-    /// <summary>
     /// Describes a Square error for the customer: card declines get a plain message, anything else keeps Square's detail
     /// </summary>
     private static string DescribeError(Error error)
@@ -333,7 +311,7 @@ public class SquarePaymentManager
         }
         catch (Exception exception)
         {
-            return (null, await RefusalOrThrowAsync(exception));
+            return (null, await CatchExceptionAsync(exception));
         }
     }
 
@@ -362,7 +340,7 @@ public class SquarePaymentManager
         }
         catch (Exception exception)
         {
-            return (false, await RefusalOrThrowAsync(exception));
+            return (false, await CatchExceptionAsync(exception));
         }
     }
 
@@ -392,7 +370,7 @@ public class SquarePaymentManager
         }
         catch (Exception exception)
         {
-            return (false, await RefusalOrThrowAsync(exception));
+            return (false, await CatchExceptionAsync(exception));
         }
     }
 
@@ -421,7 +399,7 @@ public class SquarePaymentManager
         }
         catch (Exception exception)
         {
-            return (null, await RefusalOrThrowAsync(exception));
+            return (null, await CatchExceptionAsync(exception));
         }
     }
 
