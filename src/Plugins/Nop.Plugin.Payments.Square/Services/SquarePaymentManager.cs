@@ -102,7 +102,9 @@ public class SquarePaymentManager
     /// Get selected active business locations
     /// </summary>
     /// <param name="storeId">Store identifier for which locations should be loaded</param>
-    /// <returns>The asynchronous task whose result contains the Location</returns>
+    /// <returns>The asynchronous task whose result contains the Location; null when no location is selected,
+    /// or the selected one is not active or cannot process cards</returns>
+    /// <exception cref="SquareServiceException">Square could not be reached or did not answer usably</exception>
     public async Task<Location> GetSelectedActiveLocationAsync(int storeId)
     {
         var client = await CreateSquareClientAsync(storeId);
@@ -111,37 +113,47 @@ public class SquarePaymentManager
         if (string.IsNullOrEmpty(settings.LocationId))
             return null;
 
+        Location location;
         try
         {
             var locationResponse = await client.LocationsApi.RetrieveLocationAsync(settings.LocationId) ?? throw new NopException("No service response");
 
             ThrowErrorsIfExists(locationResponse.Errors);
 
-            var location = locationResponse.Location;
-            if (location == null
-                || location.Status != SquarePaymentDefaults.Status.LOCATION_ACTIVE
-                || (!location.Capabilities?.Contains(SquarePaymentDefaults.Status.LOCATION_PROCESSING) ?? true))
-                throw new NopException("There are no selected active location for the account");
-
-            return location;
+            location = locationResponse.Location;
         }
         catch (Exception exception)
         {
-            await CatchExceptionAsync(exception);
+            //a failed call is not "no location": report it, so the caller can tell the two apart
+            throw new SquareServiceException(await CatchExceptionAsync(exception), exception);
+        }
+
+        //an inactive location is a valid answer from Square, not a failure
+        if (location == null
+            || location.Status != SquarePaymentDefaults.Status.LOCATION_ACTIVE
+            || (!location.Capabilities?.Contains(SquarePaymentDefaults.Status.LOCATION_PROCESSING) ?? true))
+        {
+            await _logger.WarningAsync("Square payment warning: There are no selected active location for the account",
+                customer: await _workContext.GetCurrentCustomerAsync());
 
             return null;
         }
+
+        return location;
     }
 
     /// <summary>
     /// Gets active business locations
     /// </summary>
     /// <param name="storeId">Store identifier for which locations should be loaded</param>
-    /// <returns>The asynchronous task whose result contains the List of location</returns>
+    /// <returns>The asynchronous task whose result contains the List of location; empty when the account has no
+    /// active location that can process cards</returns>
+    /// <exception cref="SquareServiceException">Square could not be reached or did not answer usably</exception>
     public async Task<IList<Location>> GetActiveLocationsAsync(int storeId)
     {
         var client = await CreateSquareClientAsync(storeId);
 
+        IEnumerable<Location> locations;
         try
         {
             var listLocationsResponse = await client.LocationsApi.ListLocationsAsync();
@@ -151,22 +163,26 @@ public class SquarePaymentManager
 
             ThrowErrorsIfExists(listLocationsResponse.Errors);
 
-            //filter active locations and locations that can process credit cards
-            var activeLocations = listLocationsResponse.Locations
-                ?.Where(location => location?.Status == SquarePaymentDefaults.Status.LOCATION_ACTIVE &&
-                    (location.Capabilities?.Contains(SquarePaymentDefaults.Status.LOCATION_PROCESSING) ?? false))
-                .ToList();
-            if (!activeLocations?.Any() ?? true)
-                throw new NopException("There are no active locations for the account");
-
-            return activeLocations;
+            locations = listLocationsResponse.Locations;
         }
         catch (Exception exception)
         {
-            await CatchExceptionAsync(exception);
-
-            return new List<Location>();
+            //a failed call is not "no locations": report it, so the caller can tell the two apart
+            throw new SquareServiceException(await CatchExceptionAsync(exception), exception);
         }
+
+        //filter active locations and locations that can process credit cards
+        var activeLocations = locations
+            ?.Where(location => location?.Status == SquarePaymentDefaults.Status.LOCATION_ACTIVE &&
+                (location.Capabilities?.Contains(SquarePaymentDefaults.Status.LOCATION_PROCESSING) ?? false))
+            .ToList() ?? new List<Location>();
+
+        //an account with no usable location is a valid answer from Square, not a failure
+        if (!activeLocations.Any())
+            await _logger.WarningAsync("Square payment warning: There are no active locations for the account",
+                customer: await _workContext.GetCurrentCustomerAsync());
+
+        return activeLocations;
     }
 
     /// <summary>
